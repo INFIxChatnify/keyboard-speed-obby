@@ -241,6 +241,22 @@ const AudioFX = {
   warp() { this.tone(500, 0.25, 'sine', 0.18); setTimeout(() => this.tone(900, 0.3, 'sine', 0.15), 90); },
   levelUp() { this.tone(660, 0.15, 'triangle', 0.2); setTimeout(() => this.tone(880, 0.15, 'triangle', 0.2), 120); setTimeout(() => this.tone(1320, 0.25, 'triangle', 0.2), 240); },
   bounce() { this.tone(300, 0.2, 'sine', 0.2); },
+  lava() {
+    // sizzle + boing
+    const c = this.ctx; if (!c) return;
+    try {
+      const len = Math.floor(c.sampleRate * 0.35);
+      const buf = c.createBuffer(1, len, c.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const n = c.createBufferSource(); n.buffer = buf;
+      const f = c.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 2500;
+      const g = c.createGain(); g.gain.value = 0.25;
+      n.connect(f).connect(g).connect(c.destination); n.start();
+    } catch (e) {}
+    this.tone(420, 0.25, 'sine', 0.22);
+    setTimeout(() => this.tone(180, 0.3, 'triangle', 0.2), 120);
+  },
   checkpoint() { this.tone(1000, 0.12, 'square', 0.08); }
 };
 ['pointerdown', 'keydown', 'touchstart'].forEach(ev => window.addEventListener(ev, () => AudioFX.init(), { passive: true }));
@@ -1788,7 +1804,13 @@ function updateStages() {
   if (p.y < ROOM_FLOOR_Y + 1.2 || p.y < FALL_Y) {
     const cp = state.checkpoint || LOBBY_SPAWN;
     teleportTo(cp.clone().add(new THREE.Vector3(0, 0.5, 0)), cameraYawForPosition(cp));
-    toast('Oops! Back to your checkpoint', '#ffcc66');
+    const inLavaRoom = Math.abs(p.z - STAGE_Z) < 100 && p.x > -60 && state.stage > 0;
+    if (inLavaRoom) {
+      toast('🔥 โดนลาวา! กลับจุดเช็กพอยต์ / Ouch! Lava!', '#ff8a3c');
+      AudioFX.lava();
+    } else {
+      toast('Oops! Back to your checkpoint', '#ffcc66');
+    }
   }
 }
 
@@ -1817,6 +1839,16 @@ function updateSweepers(dt) {
       player.pos.x += nx * push * 0.5 + tx * push * 0.5;
       player.pos.z += nz * push * 0.5 + tz * push * 0.5;
     }
+  }
+}
+function updateLava() {
+  const t = state.time;
+  for (const lf of lavaFloors) {
+    if (!lf.mesh.parent) continue;
+    lf.tex.offset.x = (t * 0.025 + lf.phase * 0.1) % 1;
+    lf.tex.offset.y = (Math.sin(t * 0.35 + lf.phase) * 0.04 + t * 0.012) % 1;
+    const pulse = 0.86 + 0.14 * Math.sin(t * 2.2 + lf.phase);
+    lf.mesh.material.color.setRGB(pulse, pulse * (0.92 + 0.08 * Math.sin(t * 1.7 + lf.phase)), pulse * 0.85);
   }
 }
 function updateHoops() {
@@ -1856,6 +1888,46 @@ const ROOM_STYLES = {
   'Desert Sunset':   { wall: 0xe8c080, panel: 0xf4d8a0, trim: 0xff7a3c, floor: 0xc89050, floorAlt: 0xffe0a0, pattern: 'checker', ceil: 0xf0d0a0, light: 0xfff0c0, name: 'Desert Temple Room' },
   'Toy Blocks':      { wall: 0xf8f0d8, panel: 0xffffff, trim: 0x4a8af0, floor: 0xf04a4a, floorAlt: 0xffe14a, pattern: 'checker', ceil: 0xfff8e8, light: 0xffffff, name: 'Toy Block Room' },
 };
+const lavaFloors = [];
+function lavaTexture() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+  const c = cv.getContext('2d');
+  const g = c.createLinearGradient(0, 0, 256, 256);
+  g.addColorStop(0, '#ff3b0a'); g.addColorStop(0.5, '#ff6a12'); g.addColorStop(1, '#ff3b0a');
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+  // molten blobs
+  const rnd = mulberry32(4242);
+  for (let i = 0; i < 26; i++) {
+    const x = rnd() * 256, y = rnd() * 256, r = 14 + rnd() * 26;
+    const rg = c.createRadialGradient(x, y, 2, x, y, r);
+    rg.addColorStop(0, 'rgba(255, 230, 90, 0.95)'); rg.addColorStop(0.45, 'rgba(255, 140, 30, 0.7)'); rg.addColorStop(1, 'rgba(255, 60, 10, 0)');
+    c.fillStyle = rg; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  }
+  // dark crust plates
+  for (let i = 0; i < 14; i++) {
+    const x = rnd() * 256, y = rnd() * 256;
+    c.fillStyle = 'rgba(90, 16, 8, 0.75)';
+    c.beginPath();
+    const n = 5 + Math.floor(rnd() * 3);
+    for (let k = 0; k < n; k++) { const a = k / n * Math.PI * 2, rr = 10 + rnd() * 14; const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr; if (k === 0) c.moveTo(px, py); else c.lineTo(px, py); }
+    c.closePath(); c.fill();
+  }
+  // glowing veins (drawn wrapped so the texture tiles seamlessly)
+  for (let i = 0; i < 12; i++) {
+    let x = rnd() * 256, y = rnd() * 256;
+    const pts = [[x, y]];
+    for (let k = 0; k < 6; k++) { x += (rnd() - 0.5) * 70; y += (rnd() - 0.3) * 60; pts.push([x, y]); }
+    for (const [ox, oy] of [[0, 0], [256, 0], [-256, 0], [0, 256], [0, -256]]) {
+      c.strokeStyle = 'rgba(255, 200, 60, 0.55)'; c.lineWidth = 7; c.lineJoin = 'round';
+      c.beginPath(); pts.forEach((p, k) => k ? c.lineTo(p[0] + ox, p[1] + oy) : c.moveTo(p[0] + ox, p[1] + oy)); c.stroke();
+      c.strokeStyle = '#fff1a0'; c.lineWidth = 2.5;
+      c.beginPath(); pts.forEach((p, k) => k ? c.lineTo(p[0] + ox, p[1] + oy) : c.moveTo(p[0] + ox, p[1] + oy)); c.stroke();
+    }
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
 function floorTexture(st) {
   const cv = document.createElement('canvas'); cv.width = cv.height = 128;
   const c = cv.getContext('2d');
@@ -1880,7 +1952,8 @@ function floorTexture(st) {
   return t;
 }
 // Build an enclosed room: x0..x1 along X, z0..z1 along Z
-function buildRoom(parent, x0, x1, z0, z1, st, variant) {
+function buildRoom(parent, x0, x1, z0, z1, st, variant, lava) {
+  const rnd01 = mulberry32(Math.floor(x0) * 31 + 7);
   const g = new THREE.Group(); g.name = 'Room'; parent.add(g);
   const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, L = x1 - x0, W = z1 - z0;
   const H = ROOM_CEIL_Y - ROOM_FLOOR_Y;
@@ -1888,8 +1961,15 @@ function buildRoom(parent, x0, x1, z0, z1, st, variant) {
   const ceilMat = roomShellMat(st.ceil);
   const T = 2;
   // floor (visual hazard floor, not walkable: falling onto it respawns)
-  const ft = floorTexture(st); ft.repeat.set(L / 16, W / 16);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(L, W), new THREE.MeshLambertMaterial({ map: ft, emissive: st.pattern === 'lava' ? 0x662200 : 0x000000 }));
+  let floor;
+  if (lava) {
+    const lt = lavaTexture(); lt.repeat.set(L / 14, W / 14);
+    floor = new THREE.Mesh(new THREE.PlaneGeometry(L, W), new THREE.MeshBasicMaterial({ map: lt, color: 0xffffff }));
+    lavaFloors.push({ mesh: floor, tex: lt, phase: rnd01() * 6 });
+  } else {
+    const ft = floorTexture(st); ft.repeat.set(L / 16, W / 16);
+    floor = new THREE.Mesh(new THREE.PlaneGeometry(L, W), new THREE.MeshLambertMaterial({ map: ft }));
+  }
   floor.rotation.x = -Math.PI / 2; floor.position.set(cx, ROOM_FLOOR_Y, cz); floor.userData.room = true; g.add(floor);
   // ceiling
   roomBox(g, cx, ROOM_CEIL_Y + T / 2, cz, L + 2 * T, T, W + 2 * T, ceilMat);
@@ -1957,7 +2037,7 @@ function buildStageRoom(index) {
   const b = BIOMES.find(bb => bb.name === info.info.biome);
   const st = ROOM_STYLES[b.name];
   const variant = (BIOMES.indexOf(b) + index) % 4 + (index % 2) * 0;
-  info.room = buildRoom(info.group, info.startX - 40, info.endX + 30, STAGE_Z - 88, STAGE_Z + 88, st, BIOMES.indexOf(b));
+  info.room = buildRoom(info.group, info.startX - 40, info.endX + 30, STAGE_Z - 88, STAGE_Z + 88, st, BIOMES.indexOf(b), true);
 }
 function buildLobbyRoom() {
   const st = { wall: 0xffe8c4, panel: 0xfffaf0, trim: 0xffb43c, floor: 0xf2d7a8, floorAlt: 0xfff6e4, pattern: 'checker', ceil: 0xfff8ea, light: 0xffffff };
@@ -2051,6 +2131,7 @@ function frame(now) {
     updateBoosts();
     updateSweepers(dt);
     updateHoops();
+    updateLava();
     updateCheckpoints();
     updateStages();
     updateCharacter(dt);
